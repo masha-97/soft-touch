@@ -1,11 +1,25 @@
 import SwiftUI
 
+enum PopoverTab: String, CaseIterable {
+    case trackpad = "触控力度"
+    case scale = "电子秤"
+
+    var icon: String {
+        switch self {
+        case .trackpad: return "hand.tap.fill"
+        case .scale:    return "scalemass.fill"
+        }
+    }
+}
+
 /// Main menu bar popover container for Soft Touch.
 struct PopoverView: View {
     @ObservedObject var settings: TrackpadSettings
     @ObservedObject var engine: SoftTouchEngine
     let onToggleLaunchAtLogin: (Bool) -> Void
     let onQuit: () -> Void
+
+    @State private var activeTab: PopoverTab = .trackpad
 
     private var requiresAccessibilityGate: Bool {
         settings.isEnabled && !settings.silentClick && !engine.hasAccessibilityPermission
@@ -47,31 +61,72 @@ struct PopoverView: View {
                     .tint(.cyan)
             }
 
-            // 1:1 Interactive Hardware Trackpad Visualization
-            TrackpadHardwareView(engine: engine, settings: settings)
+            // Mode Switcher: Trackpad Force vs Digital Scale
+            HStack(spacing: 6) {
+                ForEach(PopoverTab.allCases, id: \.self) { tab in
+                    let selected = activeTab == tab
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            activeTab = tab
+                        }
+                        engine.setScaleMode(tab == .scale)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(tab.rawValue)
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(selected ? Color.cyan.opacity(0.16) : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(selected ? Color.cyan.opacity(0.45) : Color.clear, lineWidth: 0.9)
+                        )
+                        .foregroundStyle(selected ? Color.primary : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(0.045))
+            )
 
-            if requiresAccessibilityGate {
-                // Mandatory onboarding gate so new users never get a silent/broken trackpad before granting permission
-                AccessibilityGateView(
-                    onAuthorize: {
-                        engine.requestAccessibilityPermission()
-                    },
-                    onUseSilentOnly: {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            settings.apply(preset: .silent)
+            if activeTab == .scale {
+                ScaleModeView(engine: engine)
+            } else {
+                // 1:1 Interactive Hardware Trackpad Visualization
+                TrackpadHardwareView(engine: engine, settings: settings)
+
+                if requiresAccessibilityGate {
+                    // Mandatory onboarding gate so new users never get a silent/broken trackpad before granting permission
+                    AccessibilityGateView(
+                        onAuthorize: {
+                            engine.requestAccessibilityPermission()
+                        },
+                        onUseSilentOnly: {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                settings.apply(preset: .silent)
+                            }
+                        }
+                    )
+                } else {
+                    // Quick Presets Strip
+                    PresetStripView(settings: settings) { preset in
+                        if preset != .standard {
+                            engine.triggerPreviewPulse()
                         }
                     }
-                )
-            } else {
-                // Quick Presets Strip
-                PresetStripView(settings: settings) { preset in
-                    if preset != .standard {
-                        engine.triggerPreviewPulse()
-                    }
-                }
 
-                // Fine-grained Sliders & Mode Toggles
-                ControlsSectionView(settings: settings, engine: engine)
+                    // Fine-grained Sliders & Mode Toggles
+                    ControlsSectionView(settings: settings, engine: engine)
+                }
             }
 
             // Footer

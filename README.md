@@ -31,6 +31,9 @@
   - **标准 (Standard)** — Cleanly bypasses custom actuation and restores Apple's default feel.
 - **Stepless Precision Controls / 无级精细调节**
   - Continuously adjust **Trigger Pressure Threshold (35–180)** and **Haptic Feedback Intensity (0%–100%)**, plus quick toggles for **Light Click** and **Silent Mode**.
+- **Built-in Force Touch Digital Scale / 内置触控板电子秤**
+  - Switch to the **电子秤 (Scale)** tab to turn your 1:1 trackpad panel into a real-time digital gram scale (`g` / `oz`) powered directly by Apple's Force Touch pressure sensor.
+  - Supports **one-click Tare (去皮归零)**, **EMA smoothing**, **peak weight tracking**, and automatic light-click pause while weighing.
 - **Zero-Dependency Native Swift / 零第三方依赖、极致轻量**
   - Pure Swift + SwiftUI + AppKit with a safe runtime `dlopen` bridge to macOS `MultitouchSupport.framework`.
   - Zero UI rendering overhead while the popover is closed.

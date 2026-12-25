@@ -12,6 +12,7 @@ private struct EngineConfigSnapshot {
     var pressureThreshold: Double = 125
     var hapticStrength: Double = 0.082
     var isPopoverVisible: Bool = false
+    var isScaleMode: Bool = false
 }
 
 /// Core Force Touch & Haptic engine for Soft Touch.
@@ -23,6 +24,8 @@ final class SoftTouchEngine: ObservableObject {
     @Published private(set) var isConnected: Bool = false
     @Published private(set) var activeContacts: [TouchContact] = []
     @Published private(set) var currentPressure: Double = 0
+    @Published private(set) var rawGrams: Double = 0
+    @Published private(set) var hasScaleContact: Bool = false
     @Published private(set) var isClickEngaged: Bool = false
     @Published private(set) var ripples: [HapticRipple] = []
     @Published private(set) var hasAccessibilityPermission: Bool = AXIsProcessTrusted()
@@ -141,6 +144,9 @@ final class SoftTouchEngine: ObservableObject {
     func setPopoverVisible(_ visible: Bool) {
         stateLock.lock()
         config.isPopoverVisible = visible
+        if !visible {
+            config.isScaleMode = false
+        }
         stateLock.unlock()
 
         if visible {
@@ -149,6 +155,21 @@ final class SoftTouchEngine: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 self?.activeContacts = []
                 self?.currentPressure = 0
+                self?.rawGrams = 0
+                self?.hasScaleContact = false
+            }
+        }
+    }
+
+    func setScaleMode(_ enabled: Bool) {
+        stateLock.lock()
+        config.isScaleMode = enabled
+        stateLock.unlock()
+
+        if !enabled {
+            DispatchQueue.main.async { [weak self] in
+                self?.rawGrams = 0
+                self?.hasScaleContact = false
             }
         }
     }
@@ -272,6 +293,7 @@ final class SoftTouchEngine: ObservableObject {
         }
 
         var peakPressure: Double = 0
+        var totalGrams: Double = 0
         var activeTouchCount = 0
         var avgX: Double = 0
         var avgY: Double = 0
@@ -281,7 +303,7 @@ final class SoftTouchEngine: ObservableObject {
                 let t = touchesPtr[i]
                 guard t.state >= 3 && t.state <= 5 else { continue }
 
-                // Use real Force Touch pressure (with gentle fallback only for UI visualization)
+                // Real Force Touch sensor reading in grams (same sensor used by TrackWeight)
                 let realPressure = Double(max(0, t.pressure))
                 let visualPressure = realPressure > 0 ? realPressure : Double(max(0, t.total * 18.0))
                 let x = min(1.0, max(0.0, Double(t.normalized.position.x)))
@@ -290,6 +312,9 @@ final class SoftTouchEngine: ObservableObject {
                 activeTouchCount += 1
                 avgX += x
                 avgY += y
+                if realPressure > totalGrams {
+                    totalGrams = realPressure
+                }
                 if visualPressure > peakPressure {
                     peakPressure = visualPressure
                 }
@@ -313,8 +338,8 @@ final class SoftTouchEngine: ObservableObject {
             lastContactY = avgY
         }
 
-        // Custom light-click state machine (ONLY when lightClickEnabled AND Accessibility is granted)
-        if cfg.isEnabled && cfg.lightClickEnabled && activeTouchCount >= 1 && activeTouchCount <= 2 && AXIsProcessTrusted() {
+        // Custom light-click state machine (paused while in Scale mode so weighing objects never triggers clicks)
+        if !cfg.isScaleMode && cfg.isEnabled && cfg.lightClickEnabled && activeTouchCount >= 1 && activeTouchCount <= 2 && AXIsProcessTrusted() {
             let engageThreshold = cfg.pressureThreshold
             let releaseThreshold = cfg.pressureThreshold * 0.68
 
@@ -349,11 +374,15 @@ final class SoftTouchEngine: ObservableObject {
                 lastUIUpdateTime = now
                 let snapshotContacts = contacts
                 let snapshotPressure = peakPressure
+                let snapshotGrams = totalGrams
+                let snapshotHasContact = activeTouchCount > 0
                 let snapshotEngaged = clickActive
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.activeContacts = snapshotContacts
                     self.currentPressure = snapshotPressure
+                    self.rawGrams = snapshotGrams
+                    self.hasScaleContact = snapshotHasContact
                     self.isClickEngaged = snapshotEngaged
                 }
             }
