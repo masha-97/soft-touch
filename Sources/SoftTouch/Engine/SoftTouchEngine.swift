@@ -194,9 +194,12 @@ final class SoftTouchEngine: ObservableObject {
     func requestAccessibilityPermission() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+        startPermissionPollingIfNeeded()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             self?.refreshAccessibilityPermission()
-            self?.applySystemSuppressionState()
         }
     }
 
@@ -240,14 +243,16 @@ final class SoftTouchEngine: ObservableObject {
 
     private func applySystemSuppressionState() {
         guard isConnected else { return }
-        // Disable Apple's built-in loud system actuation whenever Soft Touch is active
-        let suppressSystemHaptic = settings.isEnabled
+        let trusted = AXIsProcessTrusted()
+        // Never silence Apple's trackpad before Accessibility is granted (unless user explicitly chose Silent mode).
+        // Otherwise new users would experience a dead/silent trackpad before completing authorization.
+        let suppressSystemHaptic = settings.isEnabled && (settings.silentClick || trusted)
 
         if let actuator = dedicatedActuator {
             bridge.setSystemActuationsEnabled(!suppressSystemHaptic, on: actuator)
         }
         // Only suppress system force response when Light Click interception is enabled AND Accessibility is granted
-        let suppressForceResponse = settings.isEnabled && settings.lightClickEnabled && AXIsProcessTrusted()
+        let suppressForceResponse = settings.isEnabled && settings.lightClickEnabled && trusted
         for dev in deviceRefs {
             bridge.setSystemForceResponseEnabled(!suppressForceResponse, on: dev)
         }

@@ -39,6 +39,14 @@ final class SoftTouchAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         setupPopover()
         setupStatusItem()
         observeIconState()
+
+        // Guide first-time users immediately if Accessibility permission hasn't been granted yet
+        if !engine.hasAccessibilityPermission && settings.isEnabled && !settings.silentClick {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                guard let self, let button = self.statusItem?.button, !self.popover.isShown else { return }
+                self.togglePopover(button)
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

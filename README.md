@@ -44,7 +44,10 @@
 
 - macOS 14.0 (Sonoma) or later
 - MacBook with built-in Force Touch trackpad (Apple Silicon / Intel) or Magic Trackpad 2 / 3
-- **Accessibility permission (辅助功能权限)** is required only when **Light Click (轻触点击)** is enabled so Soft Touch can synthesize low-pressure mouse click events (`CGEvent`).
+- **Accessibility permission (辅助功能权限)** is required on first launch so Soft Touch can listen for trackpad clicks with zero latency (`CGEventTap`) and deliver custom stepless haptic feedback.
+  - Before permission is granted, Soft Touch automatically opens an onboarding prompt and **preserves Apple's native trackpad feel** (never leaving your trackpad stuck silent).
+  - Once toggled on in **System Settings → Privacy & Security → Accessibility**, Soft Touch unlocks automatically within 1.5 seconds — **no restart required**.
+  - Pure **Silent Mode (静音模式)** can also be used without Accessibility permission.
 
 ---
 
