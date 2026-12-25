@@ -54,21 +54,36 @@
 
 ---
 
-## Build & Install / 编译与安装
+## Install / 安装方式
+
+### Option 1: One-Line Install (Recommended · Zero Gatekeeper Prompt / 一键安装 · 免编译免弹窗)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/masha-97/soft-touch/main/scripts/install.sh | bash
+```
+
+Downloads the latest prebuilt release, installs to `/Applications/Soft Touch.app`, clears quarantine attributes, and launches immediately.
+
+### Option 2: Download DMG / ZIP from GitHub Releases (手动下载安装包)
+
+Download `Soft-Touch-v1.0.0-arm64.dmg` or `Soft-Touch-arm64.zip` from the [**Releases**](https://github.com/masha-97/soft-touch/releases) page and drag **Soft Touch.app** into `/Applications`.
+
+> **Gatekeeper Note / 未公证放行提示**：Because this open-source app is ad-hoc signed without a paid Apple Developer ID, if macOS says the app cannot be verified or is damaged when downloaded via browser, run this single command once:
+> ```bash
+> xattr -cr "/Applications/Soft Touch.app"
+> ```
+> Or go to **System Settings → Privacy & Security** and click **Open Anyway (仍要打开)**.
+
+### Option 3: Build from Source (开发者源码编译)
 
 ```bash
 git clone https://github.com/masha-97/soft-touch.git
 cd soft-touch
 
-# Build dist/Soft Touch.app
+# Build and install directly to /Applications/Soft Touch.app
 chmod +x scripts/build-app.sh
-./scripts/build-app.sh
-
-# Or build and install directly to /Applications/Soft Touch.app
 INSTALL_TO_APPLICATIONS=1 ./scripts/build-app.sh
 ```
-
-> **Tip:** `build-app.sh` automatically detects any local code signing certificate in your Keychain (falling back to ad-hoc signing `-` if none is found), bundles `Assets/AppIcon.icns`, and refreshes LaunchServices so **Soft Touch** appears immediately in `/Applications`, Launchpad, and Spotlight.
 
 ---
 
