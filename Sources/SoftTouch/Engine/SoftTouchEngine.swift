@@ -34,10 +34,12 @@ final class SoftTouchEngine: ObservableObject {
 
     private var retainedDevices: [AnyObject] = []
     private var deviceRefs: [MTDeviceRef] = []
-    private var actuators: [MTActuatorRef] = []
+    private var dedicatedActuatorDevice: MTDeviceRef?
+    private var dedicatedActuator: MTActuatorRef?
 
     private let stateLock = NSLock()
     private var config = EngineConfigSnapshot()
+    private var permissionPollTimer: Timer?
 
     // Multitouch callback thread state (single producer)
     private var clickActive = false
@@ -84,15 +86,14 @@ final class SoftTouchEngine: ObservableObject {
             hardwareInfo = primary.info
         }
 
+        if let pair = bridge.openDefaultActuator() {
+            dedicatedActuatorDevice = pair.device
+            dedicatedActuator = pair.actuator
+        }
+
         for entry in devices {
             retainedDevices.append(entry.object)
             deviceRefs.append(entry.ref)
-
-            if entry.info.supportsActuation || entry.info.supportsForce {
-                if let actuator = bridge.openDeviceActuator(for: entry.ref) {
-                    actuators.append(actuator)
-                }
-            }
 
             bridge.registerCallback(softTouchFrameCallback, on: entry.ref)
             bridge.startDevice(entry.ref)
@@ -101,9 +102,11 @@ final class SoftTouchEngine: ObservableObject {
         isConnected = true
         applySystemSuppressionState()
         installLowLatencyClickTap()
+        startPermissionPollingIfNeeded()
     }
 
     func stop() {
+        stopPermissionPolling()
         removeLowLatencyClickTap()
         restoreSystemDefaults()
 
@@ -111,19 +114,20 @@ final class SoftTouchEngine: ObservableObject {
             bridge.unregisterCallback(softTouchFrameCallback, on: dev)
             bridge.stopDevice(dev)
         }
-        for actuator in actuators {
-            bridge.closeActuator(actuator)
+        if let dev = dedicatedActuatorDevice, let act = dedicatedActuator {
+            bridge.releaseDefaultActuator(device: dev, actuator: act)
         }
 
         retainedDevices.removeAll()
         deviceRefs.removeAll()
-        actuators.removeAll()
+        dedicatedActuatorDevice = nil
+        dedicatedActuator = nil
         isConnected = false
     }
 
     /// Always called on quit / disable / standard preset so macOS trackpad never gets stuck silent.
     func restoreSystemDefaults() {
-        for actuator in actuators {
+        if let actuator = dedicatedActuator {
             bridge.setSystemActuationsEnabled(true, on: actuator)
         }
         for dev in deviceRefs {
@@ -151,12 +155,39 @@ final class SoftTouchEngine: ObservableObject {
 
     func refreshAccessibilityPermission() {
         let trusted = AXIsProcessTrusted()
-        if Thread.isMainThread {
-            hasAccessibilityPermission = trusted
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.hasAccessibilityPermission = trusted
+        let update = { [weak self] in
+            guard let self else { return }
+            let changed = (self.hasAccessibilityPermission != trusted)
+            self.hasAccessibilityPermission = trusted
+            if trusted {
+                self.stopPermissionPolling()
+                if changed || self.eventTap == nil {
+                    self.installLowLatencyClickTap()
+                    self.applySystemSuppressionState()
+                }
             }
+        }
+        if Thread.isMainThread {
+            update()
+        } else {
+            DispatchQueue.main.async(execute: update)
+        }
+    }
+
+    private func startPermissionPollingIfNeeded() {
+        guard !AXIsProcessTrusted() else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.permissionPollTimer == nil else { return }
+            self.permissionPollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+                self?.refreshAccessibilityPermission()
+            }
+        }
+    }
+
+    private func stopPermissionPolling() {
+        DispatchQueue.main.async { [weak self] in
+            self?.permissionPollTimer?.invalidate()
+            self?.permissionPollTimer = nil
         }
     }
 
@@ -212,7 +243,7 @@ final class SoftTouchEngine: ObservableObject {
         // Disable Apple's built-in loud system actuation whenever Soft Touch is active
         let suppressSystemHaptic = settings.isEnabled
 
-        for actuator in actuators {
+        if let actuator = dedicatedActuator {
             bridge.setSystemActuationsEnabled(!suppressSystemHaptic, on: actuator)
         }
         // Only suppress system force response when Light Click interception is enabled AND Accessibility is granted
@@ -404,9 +435,15 @@ final class SoftTouchEngine: ObservableObject {
 
     // MARK: - Direct Hardware Haptic Actuation (Zero-Latency, Single Pulse)
 
+    fileprivate func reenableEventTapIfNeeded() {
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
+    }
+
     private func fireHaptic(strength: Double) {
         let amplitude = Float(min(1.0, max(0.01, strength)))
-        for actuator in actuators {
+        if let actuator = dedicatedActuator {
             _ = bridge.actuate(actuator, actuationID: 1, amplitude: amplitude)
         }
     }
@@ -458,6 +495,10 @@ private let softTouchFrameCallback: MTContactCallback = { _, touchesRaw, count, 
 }
 
 private let softTouchEventTapCallback: CGEventTapCallBack = { _, type, event, _ in
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        SoftTouchEngine.activeInstance?.reenableEventTapIfNeeded()
+        return Unmanaged.passUnretained(event)
+    }
     if type == .leftMouseDown || type == .rightMouseDown {
         SoftTouchEngine.activeInstance?.handleNativeMouseDown()
     }

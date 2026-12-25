@@ -7,14 +7,14 @@ struct ControlsSectionView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            // Accessibility notice when Light Click is active without permission
-            if settings.isEnabled && settings.lightClickEnabled && !engine.hasAccessibilityPermission {
+            // Accessibility notice when custom haptic or light-click needs permission to listen for clicks
+            if settings.isEnabled && (!settings.silentClick || settings.lightClickEnabled) && !engine.hasAccessibilityPermission {
                 HStack(spacing: 8) {
                     Image(systemName: "lock.shield")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.orange)
 
-                    Text("轻触点击需要「辅助功能」权限以发送点击事件")
+                    Text("需要「辅助功能」权限以监听点击并触发自定义震动反馈")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

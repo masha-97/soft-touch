@@ -172,6 +172,25 @@ final class MultitouchBridge {
         fnSetSystemForceResponse?(device, enabled) ?? -1
     }
 
+    /// Opens a dedicated default Force Touch actuator handle via `MTDeviceCreateDefault` -> `MTDeviceGetMTActuator`.
+    /// Keeping this handle separate from multitouch frame streaming guarantees reliable actuation.
+    func openDefaultActuator() -> (device: MTDeviceRef, actuator: MTActuatorRef)? {
+        guard let device = fnCreateDefault?() else { return nil }
+        guard let actuator = fnGetActuator?(device) else {
+            fnReleaseDevice?(device)
+            return nil
+        }
+        if fnActuatorIsOpen?(actuator) == false {
+            _ = fnActuatorOpen?(actuator)
+        }
+        return (device, actuator)
+    }
+
+    func releaseDefaultActuator(device: MTDeviceRef, actuator: MTActuatorRef) {
+        closeActuator(actuator)
+        fnReleaseDevice?(device)
+    }
+
     /// Returns the device's real system actuator via `MTDeviceGetMTActuator` and ensures it is open.
     func openDeviceActuator(for device: MTDeviceRef) -> MTActuatorRef? {
         guard let actuator = fnGetActuator?(device) else { return nil }
