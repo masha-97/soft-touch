@@ -198,11 +198,17 @@ final class MultitouchBridge {
     }
 
     /// Fires a single hardware Taptic Engine actuation directly on the open actuator.
+    /// `amplitude` scales intensity smoothly in (0.0 ... 1.0]; the 5th argument MUST be 1.0 (0.0 mutes output).
     @discardableResult
-    func actuate(_ actuator: MTActuatorRef, actuationID: Int32, amplitude: Float) -> Int32 {
+    func actuate(_ actuator: MTActuatorRef, actuationID: Int32 = 1, amplitude: Float) -> Int32 {
         if fnActuatorIsOpen?(actuator) == false {
             _ = fnActuatorOpen?(actuator)
         }
-        return fnActuatorActuate?(actuator, actuationID, 0, amplitude, 0.0) ?? -1
+        let result = fnActuatorActuate?(actuator, actuationID, 0, amplitude, 1.0) ?? -1
+        if result != 0 {
+            _ = fnActuatorOpen?(actuator)
+            return fnActuatorActuate?(actuator, actuationID, 0, amplitude, 1.0) ?? -1
+        }
+        return result
     }
 }

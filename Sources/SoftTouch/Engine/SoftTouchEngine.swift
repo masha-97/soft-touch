@@ -405,20 +405,9 @@ final class SoftTouchEngine: ObservableObject {
     // MARK: - Direct Hardware Haptic Actuation (Zero-Latency, Single Pulse)
 
     private func fireHaptic(strength: Double) {
-        let clamped = min(1.0, max(0.01, strength))
-        // Use Apple's gentlest actuation waveform (ID 1) for whisper-soft <= 25%, scaling up cleanly
-        let actuationID: Int32
-        switch clamped {
-        case ..<0.25: actuationID = 1
-        case ..<0.50: actuationID = 2
-        case ..<0.75: actuationID = 3
-        case ..<0.92: actuationID = 4
-        default:      actuationID = 6
-        }
-
-        let amplitude = Float(clamped)
+        let amplitude = Float(min(1.0, max(0.01, strength)))
         for actuator in actuators {
-            _ = bridge.actuate(actuator, actuationID: actuationID, amplitude: amplitude)
+            _ = bridge.actuate(actuator, actuationID: 1, amplitude: amplitude)
         }
     }
 
