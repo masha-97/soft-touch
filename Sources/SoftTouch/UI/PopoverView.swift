@@ -81,12 +81,13 @@ struct PopoverView: View {
                         .padding(.vertical, 6)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(selected ? Color.cyan.opacity(0.16) : Color.clear)
+                                .fill(selected ? Color.cyan.opacity(0.16) : Color.primary.opacity(0.001))
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(selected ? Color.cyan.opacity(0.45) : Color.clear, lineWidth: 0.9)
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .foregroundStyle(selected ? Color.primary : Color.secondary)
                     }
                     .buttonStyle(.plain)

@@ -37,6 +37,7 @@ struct PresetStripView: View {
                                 lineWidth: isSelected ? 1.1 : 0.6
                             )
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
