@@ -4,13 +4,13 @@ import Combine
 import CoreGraphics
 import Foundation
 
-/// Thread-safe snapshot of settings read on the high-priority Multitouch callback thread.
+/// Thread-safe snapshot of settings read on high-priority HID/Multitouch threads.
 private struct EngineConfigSnapshot {
     var isEnabled: Bool = true
-    var lightClickEnabled: Bool = true
+    var lightClickEnabled: Bool = false
     var silentClick: Bool = false
-    var pressureThreshold: Double = 105
-    var hapticStrength: Double = 0.42
+    var pressureThreshold: Double = 125
+    var hapticStrength: Double = 0.082
     var isPopoverVisible: Bool = false
 }
 
@@ -43,7 +43,14 @@ final class SoftTouchEngine: ObservableObject {
     private var clickActive = false
     private var clickIsRightButton = false
     private var lastUIUpdateTime: CFTimeInterval = 0
-    private var systemClickMonitor: Any?
+    private var lastContactX: Double = 0.5
+    private var lastContactY: Double = 0.5
+
+    // Zero-latency CGEventTap on dedicated high-priority runloop thread
+    private var eventTap: CFMachPort?
+    private var eventTapRunLoop: CFRunLoop?
+    private var fallbackGlobalMonitor: Any?
+    private var fallbackLocalMonitor: Any?
 
     init(settings: TrackpadSettings) {
         self.settings = settings
@@ -73,7 +80,6 @@ final class SoftTouchEngine: ObservableObject {
             return
         }
 
-        // Prefer built-in Force Touch trackpad for hardware metadata display
         if let primary = devices.first(where: { $0.info.isBuiltIn && $0.info.supportsForce }) ?? devices.first {
             hardwareInfo = primary.info
         }
@@ -83,7 +89,7 @@ final class SoftTouchEngine: ObservableObject {
             deviceRefs.append(entry.ref)
 
             if entry.info.supportsActuation || entry.info.supportsForce {
-                if let actuator = bridge.createAndOpenActuator(for: entry.info.deviceID) {
+                if let actuator = bridge.openDeviceActuator(for: entry.ref) {
                     actuators.append(actuator)
                 }
             }
@@ -94,11 +100,11 @@ final class SoftTouchEngine: ObservableObject {
 
         isConnected = true
         applySystemSuppressionState()
-        installSystemClickMonitor()
+        installLowLatencyClickTap()
     }
 
     func stop() {
-        removeSystemClickMonitor()
+        removeLowLatencyClickTap()
         restoreSystemDefaults()
 
         for dev in deviceRefs {
@@ -159,6 +165,7 @@ final class SoftTouchEngine: ObservableObject {
         _ = AXIsProcessTrustedWithOptions(options)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             self?.refreshAccessibilityPermission()
+            self?.applySystemSuppressionState()
         }
     }
 
@@ -166,7 +173,7 @@ final class SoftTouchEngine: ObservableObject {
     func triggerPreviewPulse(at normalizedPoint: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
         let silent = settings.silentClick
         let strength = settings.hapticStrength
-        if !silent && strength > 0.01 {
+        if !silent && strength > 0.005 {
             fireHaptic(strength: strength)
         }
         emitRipple(x: normalizedPoint.x, y: normalizedPoint.y, strength: silent ? 0.25 : max(0.25, strength), isSilent: silent)
@@ -202,12 +209,13 @@ final class SoftTouchEngine: ObservableObject {
 
     private func applySystemSuppressionState() {
         guard isConnected else { return }
-        let suppressSystemHaptic = settings.isEnabled && (settings.silentClick || settings.lightClickEnabled || settings.hapticStrength < 0.72)
+        // Disable Apple's built-in loud system actuation whenever Soft Touch is active
+        let suppressSystemHaptic = settings.isEnabled
 
         for actuator in actuators {
             bridge.setSystemActuationsEnabled(!suppressSystemHaptic, on: actuator)
         }
-        // Keep system force response enabled unless custom light-click is active AND accessibility is granted
+        // Only suppress system force response when Light Click interception is enabled AND Accessibility is granted
         let suppressForceResponse = settings.isEnabled && settings.lightClickEnabled && AXIsProcessTrusted()
         for dev in deviceRefs {
             bridge.setSystemForceResponseEnabled(!suppressForceResponse, on: dev)
@@ -223,7 +231,9 @@ final class SoftTouchEngine: ObservableObject {
 
         let n = Int(max(0, count))
         var contacts: [TouchContact] = []
-        contacts.reserveCapacity(n)
+        if cfg.isPopoverVisible {
+            contacts.reserveCapacity(n)
+        }
 
         var peakPressure: Double = 0
         var activeTouchCount = 0
@@ -233,19 +243,19 @@ final class SoftTouchEngine: ObservableObject {
         if let touchesPtr, n > 0 {
             for i in 0..<n {
                 let t = touchesPtr[i]
-                // State 3 = touching, 4 = active touch on surface
                 guard t.state >= 3 && t.state <= 5 else { continue }
 
-                // MultitouchSupport reports pressure/density; combine into a smooth 0..200 scale
-                let rawForce = Double(max(t.pressure, t.density * 45.0, t.total * 32.0))
+                // Use real Force Touch pressure (with gentle fallback only for UI visualization)
+                let realPressure = Double(max(0, t.pressure))
+                let visualPressure = realPressure > 0 ? realPressure : Double(max(0, t.total * 18.0))
                 let x = min(1.0, max(0.0, Double(t.normalized.position.x)))
                 let y = min(1.0, max(0.0, 1.0 - Double(t.normalized.position.y)))
 
                 activeTouchCount += 1
                 avgX += x
                 avgY += y
-                if rawForce > peakPressure {
-                    peakPressure = rawForce
+                if visualPressure > peakPressure {
+                    peakPressure = visualPressure
                 }
 
                 if cfg.isPopoverVisible {
@@ -253,7 +263,7 @@ final class SoftTouchEngine: ObservableObject {
                         id: t.identifier,
                         x: x,
                         y: y,
-                        pressure: min(1.0, rawForce / 180.0),
+                        pressure: min(1.0, visualPressure / 180.0),
                         size: Double(max(6.0, min(28.0, t.majorAxis * 1.6)))
                     ))
                 }
@@ -263,20 +273,23 @@ final class SoftTouchEngine: ObservableObject {
         if activeTouchCount > 0 {
             avgX /= Double(activeTouchCount)
             avgY /= Double(activeTouchCount)
+            lastContactX = avgX
+            lastContactY = avgY
         }
 
-        // Custom light-click state machine with hysteresis
-        if cfg.isEnabled && cfg.lightClickEnabled && activeTouchCount >= 1 && activeTouchCount <= 2 {
+        // Custom light-click state machine (ONLY when lightClickEnabled AND Accessibility is granted)
+        if cfg.isEnabled && cfg.lightClickEnabled && activeTouchCount >= 1 && activeTouchCount <= 2 && AXIsProcessTrusted() {
             let engageThreshold = cfg.pressureThreshold
-            let releaseThreshold = cfg.pressureThreshold * 0.70
+            let releaseThreshold = cfg.pressureThreshold * 0.68
 
             if !clickActive && peakPressure >= engageThreshold {
                 clickActive = true
                 clickIsRightButton = (activeTouchCount == 2)
-                synthesizeMouseEvent(down: true, rightButton: clickIsRightButton)
-                if !cfg.silentClick && cfg.hapticStrength > 0.01 {
+                // Fire ONE crisp pulse on press-down (never a second pulse on release!)
+                if !cfg.silentClick && cfg.hapticStrength > 0.005 {
                     fireHaptic(strength: cfg.hapticStrength)
                 }
+                synthesizeMouseEvent(down: true, rightButton: clickIsRightButton)
                 if cfg.isPopoverVisible {
                     emitRipple(
                         x: avgX,
@@ -288,9 +301,6 @@ final class SoftTouchEngine: ObservableObject {
             } else if clickActive && peakPressure <= releaseThreshold {
                 clickActive = false
                 synthesizeMouseEvent(down: false, rightButton: clickIsRightButton)
-                if !cfg.silentClick && cfg.hapticStrength > 0.22 {
-                    fireHaptic(strength: cfg.hapticStrength * 0.65)
-                }
             }
         } else if clickActive {
             releaseSynthesizedClickIfNeeded()
@@ -314,31 +324,101 @@ final class SoftTouchEngine: ObservableObject {
         }
     }
 
-    // MARK: - Haptic & CGEvent Synthesis
+    // MARK: - Zero-Latency Native Click Haptic Handler
+
+    fileprivate func handleNativeMouseDown() {
+        stateLock.lock()
+        let cfg = config
+        stateLock.unlock()
+
+        // Only fire for native system clicks when Soft Touch is active and Light Click interception is OFF
+        guard cfg.isEnabled && !cfg.lightClickEnabled else { return }
+
+        if !cfg.silentClick && cfg.hapticStrength > 0.005 {
+            fireHaptic(strength: cfg.hapticStrength)
+        }
+        if cfg.isPopoverVisible {
+            emitRipple(
+                x: lastContactX,
+                y: lastContactY,
+                strength: cfg.silentClick ? 0.25 : max(0.25, cfg.hapticStrength),
+                isSilent: cfg.silentClick
+            )
+        }
+    }
+
+    private func installLowLatencyClickTap() {
+        removeLowLatencyClickTap()
+
+        let mask = (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.rightMouseDown.rawValue)
+        if let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: CGEventMask(mask),
+            callback: softTouchEventTapCallback,
+            userInfo: nil
+        ) {
+            self.eventTap = tap
+            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                guard let self, let source else { return }
+                let rl = CFRunLoopGetCurrent()
+                self.eventTapRunLoop = rl
+                CFRunLoopAddSource(rl, source, .commonModes)
+                CGEvent.tapEnable(tap: tap, enable: true)
+                CFRunLoopRun()
+            }
+            return
+        }
+
+        // Fallback if listenOnly tap is unavailable (e.g. before Input Monitoring / Accessibility)
+        fallbackGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            self?.handleNativeMouseDown()
+        }
+        fallbackLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            self?.handleNativeMouseDown()
+            return event
+        }
+    }
+
+    private func removeLowLatencyClickTap() {
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+            eventTap = nil
+        }
+        if let rl = eventTapRunLoop {
+            CFRunLoopStop(rl)
+            eventTapRunLoop = nil
+        }
+        if let monitor = fallbackGlobalMonitor {
+            NSEvent.removeMonitor(monitor)
+            fallbackGlobalMonitor = nil
+        }
+        if let monitor = fallbackLocalMonitor {
+            NSEvent.removeMonitor(monitor)
+            fallbackLocalMonitor = nil
+        }
+    }
+
+    // MARK: - Direct Hardware Haptic Actuation (Zero-Latency, Single Pulse)
 
     private func fireHaptic(strength: Double) {
-        // Map [0.01 ... 1.0] to Apple Taptic actuation IDs: 1 (whisper) -> 6 (firm)
         let clamped = min(1.0, max(0.01, strength))
+        // Use Apple's gentlest actuation waveform (ID 1) for whisper-soft <= 25%, scaling up cleanly
         let actuationID: Int32
         switch clamped {
-        case ..<0.20: actuationID = 1
-        case ..<0.38: actuationID = 2
-        case ..<0.55: actuationID = 3
-        case ..<0.74: actuationID = 4
-        case ..<0.90: actuationID = 5
+        case ..<0.25: actuationID = 1
+        case ..<0.50: actuationID = 2
+        case ..<0.75: actuationID = 3
+        case ..<0.92: actuationID = 4
         default:      actuationID = 6
         }
 
-        var fired = false
+        let amplitude = Float(clamped)
         for actuator in actuators {
-            if bridge.actuate(actuator, actuationID: actuationID) == 0 {
-                fired = true
-            }
-        }
-        if !fired {
-            DispatchQueue.main.async {
-                NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
-            }
+            _ = bridge.actuate(actuator, actuationID: actuationID, amplitude: amplitude)
         }
     }
 
@@ -367,32 +447,6 @@ final class SoftTouchEngine: ObservableObject {
         synthesizeMouseEvent(down: false, rightButton: clickIsRightButton)
     }
 
-    private func installSystemClickMonitor() {
-        removeSystemClickMonitor()
-        systemClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self else { return }
-            self.stateLock.lock()
-            let cfg = self.config
-            self.stateLock.unlock()
-
-            // When Light Click interception is OFF, supply custom gentle haptic for native macOS clicks
-            guard cfg.isEnabled && !cfg.lightClickEnabled else { return }
-            if !cfg.silentClick && cfg.hapticStrength > 0.01 {
-                self.fireHaptic(strength: cfg.hapticStrength)
-            }
-            if cfg.isPopoverVisible {
-                self.emitRipple(x: 0.5, y: 0.5, strength: cfg.silentClick ? 0.25 : max(0.25, cfg.hapticStrength), isSilent: cfg.silentClick)
-            }
-        }
-    }
-
-    private func removeSystemClickMonitor() {
-        if let monitor = systemClickMonitor {
-            NSEvent.removeMonitor(monitor)
-            systemClickMonitor = nil
-        }
-    }
-
     private func emitRipple(x: Double, y: Double, strength: Double, isSilent: Bool) {
         let ripple = HapticRipple(x: x, y: y, strength: strength, isSilent: isSilent)
         DispatchQueue.main.async { [weak self] in
@@ -412,4 +466,11 @@ private let softTouchFrameCallback: MTContactCallback = { _, touchesRaw, count, 
     let touchesPtr = touchesRaw?.assumingMemoryBound(to: MTTouch.self)
     SoftTouchEngine.activeInstance?.handleContactFrame(touchesPtr: touchesPtr, count: count)
     return 0
+}
+
+private let softTouchEventTapCallback: CGEventTapCallBack = { _, type, event, _ in
+    if type == .leftMouseDown || type == .rightMouseDown {
+        SoftTouchEngine.activeInstance?.handleNativeMouseDown()
+    }
+    return Unmanaged.passUnretained(event)
 }

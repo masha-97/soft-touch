@@ -48,6 +48,8 @@ final class MultitouchBridge {
     static let shared = MultitouchBridge()
 
     private typealias CreateListFn = @convention(c) () -> Unmanaged<CFArray>?
+    private typealias CreateDefaultFn = @convention(c) () -> MTDeviceRef?
+    private typealias ReleaseDeviceFn = @convention(c) (MTDeviceRef) -> Void
     private typealias DeviceStartFn = @convention(c) (MTDeviceRef, Int32) -> Int32
     private typealias DeviceStopFn = @convention(c) (MTDeviceRef) -> Void
     private typealias GetIDFn = @convention(c) (MTDeviceRef, UnsafeMutablePointer<UInt64>) -> Int32
@@ -56,14 +58,18 @@ final class MultitouchBridge {
     private typealias RegisterCallbackFn = @convention(c) (MTDeviceRef, MTContactCallback) -> Void
     private typealias UnregisterCallbackFn = @convention(c) (MTDeviceRef, MTContactCallback) -> Void
     private typealias SetForceResponseFn = @convention(c) (MTDeviceRef, Bool) -> Int32
-    private typealias ActuatorCreateFn = @convention(c) (UInt64) -> MTActuatorRef?
+    private typealias GetActuatorFn = @convention(c) (MTDeviceRef) -> MTActuatorRef?
     private typealias ActuatorOpenCloseFn = @convention(c) (MTActuatorRef) -> Int32
+    private typealias ActuatorIsOpenFn = @convention(c) (MTActuatorRef) -> Bool
     private typealias ActuatorActuateFn = @convention(c) (MTActuatorRef, Int32, UInt32, Float, Float) -> Int32
-    private typealias ActuatorSetSysFn = @convention(c) (MTActuatorRef, Bool) -> Int32
+    private typealias ActuatorGetSysFn = @convention(c) (MTActuatorRef) -> Int
+    private typealias ActuatorSetSysFn = @convention(c) (MTActuatorRef, Int) -> Int32
 
     private let handle: UnsafeMutableRawPointer?
 
     private let fnCreateList: CreateListFn?
+    private let fnCreateDefault: CreateDefaultFn?
+    private let fnReleaseDevice: ReleaseDeviceFn?
     private let fnStart: DeviceStartFn?
     private let fnStop: DeviceStopFn?
     private let fnGetID: GetIDFn?
@@ -74,10 +80,12 @@ final class MultitouchBridge {
     private let fnRegisterCallback: RegisterCallbackFn?
     private let fnUnregisterCallback: UnregisterCallbackFn?
     private let fnSetSystemForceResponse: SetForceResponseFn?
-    private let fnActuatorCreate: ActuatorCreateFn?
+    private let fnGetActuator: GetActuatorFn?
     private let fnActuatorOpen: ActuatorOpenCloseFn?
     private let fnActuatorClose: ActuatorOpenCloseFn?
+    private let fnActuatorIsOpen: ActuatorIsOpenFn?
     private let fnActuatorActuate: ActuatorActuateFn?
+    private let fnActuatorGetSystemEnabled: ActuatorGetSysFn?
     private let fnActuatorSetSystemEnabled: ActuatorSetSysFn?
 
     var isAvailable: Bool {
@@ -95,6 +103,8 @@ final class MultitouchBridge {
         }
 
         self.fnCreateList = load("MTDeviceCreateList", as: CreateListFn.self)
+        self.fnCreateDefault = load("MTDeviceCreateDefault", as: CreateDefaultFn.self)
+        self.fnReleaseDevice = load("MTDeviceRelease", as: ReleaseDeviceFn.self)
         self.fnStart = load("MTDeviceStart", as: DeviceStartFn.self)
         self.fnStop = load("MTDeviceStop", as: DeviceStopFn.self)
         self.fnGetID = load("MTDeviceGetDeviceID", as: GetIDFn.self)
@@ -105,10 +115,12 @@ final class MultitouchBridge {
         self.fnRegisterCallback = load("MTRegisterContactFrameCallback", as: RegisterCallbackFn.self)
         self.fnUnregisterCallback = load("MTUnregisterContactFrameCallback", as: UnregisterCallbackFn.self)
         self.fnSetSystemForceResponse = load("MTDeviceSetSystemForceResponseEnabled", as: SetForceResponseFn.self)
-        self.fnActuatorCreate = load("MTActuatorCreateFromDeviceID", as: ActuatorCreateFn.self)
+        self.fnGetActuator = load("MTDeviceGetMTActuator", as: GetActuatorFn.self)
         self.fnActuatorOpen = load("MTActuatorOpen", as: ActuatorOpenCloseFn.self)
         self.fnActuatorClose = load("MTActuatorClose", as: ActuatorOpenCloseFn.self)
+        self.fnActuatorIsOpen = load("MTActuatorIsOpen", as: ActuatorIsOpenFn.self)
         self.fnActuatorActuate = load("MTActuatorActuate", as: ActuatorActuateFn.self)
+        self.fnActuatorGetSystemEnabled = load("MTActuatorGetSystemActuationsEnabled", as: ActuatorGetSysFn.self)
         self.fnActuatorSetSystemEnabled = load("MTActuatorSetSystemActuationsEnabled", as: ActuatorSetSysFn.self)
     }
 
@@ -160,23 +172,37 @@ final class MultitouchBridge {
         fnSetSystemForceResponse?(device, enabled) ?? -1
     }
 
-    func createAndOpenActuator(for deviceID: UInt64) -> MTActuatorRef? {
-        guard let actuator = fnActuatorCreate?(deviceID) else { return nil }
-        _ = fnActuatorOpen?(actuator)
+    /// Returns the device's real system actuator via `MTDeviceGetMTActuator` and ensures it is open.
+    func openDeviceActuator(for device: MTDeviceRef) -> MTActuatorRef? {
+        guard let actuator = fnGetActuator?(device) else { return nil }
+        if fnActuatorIsOpen?(actuator) == false {
+            _ = fnActuatorOpen?(actuator)
+        }
         return actuator
     }
 
     func closeActuator(_ actuator: MTActuatorRef) {
-        _ = fnActuatorClose?(actuator)
+        if fnActuatorIsOpen?(actuator) == true {
+            _ = fnActuatorClose?(actuator)
+        }
+    }
+
+    func getSystemActuationsEnabled(on actuator: MTActuatorRef) -> Bool? {
+        guard let raw = fnActuatorGetSystemEnabled?(actuator) else { return nil }
+        return raw == 0 ? false : (raw == 1 ? true : nil)
     }
 
     @discardableResult
     func setSystemActuationsEnabled(_ enabled: Bool, on actuator: MTActuatorRef) -> Int32 {
-        fnActuatorSetSystemEnabled?(actuator, enabled) ?? -1
+        fnActuatorSetSystemEnabled?(actuator, enabled ? 1 : 0) ?? -1
     }
 
+    /// Fires a single hardware Taptic Engine actuation directly on the open actuator.
     @discardableResult
-    func actuate(_ actuator: MTActuatorRef, actuationID: Int32) -> Int32 {
-        fnActuatorActuate?(actuator, actuationID, 0, 0.0, 0.0) ?? -1
+    func actuate(_ actuator: MTActuatorRef, actuationID: Int32, amplitude: Float) -> Int32 {
+        if fnActuatorIsOpen?(actuator) == false {
+            _ = fnActuatorOpen?(actuator)
+        }
+        return fnActuatorActuate?(actuator, actuationID, 0, amplitude, 0.0) ?? -1
     }
 }

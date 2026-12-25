@@ -39,17 +39,17 @@ enum TrackpadPreset: String, CaseIterable, Identifiable {
 
     var defaultThreshold: Double {
         switch self {
-        case .feather:  return 65
-        case .soft:     return 105
-        case .silent:   return 85
+        case .feather:  return 75
+        case .soft:     return 125
+        case .silent:   return 125
         case .standard: return 150
         }
     }
 
     var defaultHapticStrength: Double {
         switch self {
-        case .feather:  return 0.18
-        case .soft:     return 0.42
+        case .feather:  return 0.06
+        case .soft:     return 0.082
         case .silent:   return 0.0
         case .standard: return 0.75
         }
@@ -60,7 +60,7 @@ enum TrackpadPreset: String, CaseIterable, Identifiable {
     }
 
     var defaultLightClickEnabled: Bool {
-        self != .standard
+        self == .feather
     }
 }
 
@@ -127,7 +127,7 @@ final class TrackpadSettings: ObservableObject {
     init() {
         let hasInitialized = defaults.object(forKey: Keys.pressureThreshold) != nil
         self.isEnabled = hasInitialized ? defaults.bool(forKey: Keys.isEnabled) : true
-        self.lightClickEnabled = hasInitialized ? defaults.bool(forKey: Keys.lightClickEnabled) : true
+        self.lightClickEnabled = hasInitialized ? defaults.bool(forKey: Keys.lightClickEnabled) : TrackpadPreset.soft.defaultLightClickEnabled
         self.silentClick = hasInitialized ? defaults.bool(forKey: Keys.silentClick) : false
         self.pressureThreshold = hasInitialized ? defaults.double(forKey: Keys.pressureThreshold) : TrackpadPreset.soft.defaultThreshold
         self.hapticStrength = hasInitialized ? defaults.double(forKey: Keys.hapticStrength) : TrackpadPreset.soft.defaultHapticStrength
