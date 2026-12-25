@@ -80,6 +80,7 @@ final class SoftTouchAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         )
 
         let hostingController = NSHostingController(rootView: contentView)
+        hostingController.sizingOptions = [.preferredContentSize]
         popover.contentViewController = hostingController
     }
 

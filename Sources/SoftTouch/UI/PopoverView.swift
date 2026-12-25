@@ -97,5 +97,6 @@ struct PopoverView: View {
         }
         .padding(16)
         .frame(width: 368)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

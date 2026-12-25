@@ -8,15 +8,14 @@ struct TrackpadHardwareView: View {
     @ObservedObject var settings: TrackpadSettings
 
     private let maxPressureScale: Double = 180.0
+    private let deckWidth: CGFloat = 336
 
     var body: some View {
+        let deckHeight = round(deckWidth / CGFloat(engine.hardwareInfo.aspectRatio))
+
         VStack(spacing: 10) {
             // 1:1 Physical Trackpad Deck
-            GeometryReader { geo in
-                let deckWidth = geo.size.width
-                let deckHeight = geo.size.height
-
-                ZStack {
+            ZStack {
                     // 1. Machined aluminum palmrest recess shadow
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(Color.black.opacity(0.45))
@@ -141,6 +140,7 @@ struct TrackpadHardwareView: View {
                     }
                     .allowsHitTesting(false)
                 }
+                .frame(width: deckWidth, height: deckHeight)
                 .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -150,15 +150,13 @@ struct TrackpadHardwareView: View {
                             engine.triggerPreviewPulse(at: CGPoint(x: nx, y: ny))
                         }
                 )
-            }
-            .aspectRatio(engine.hardwareInfo.aspectRatio, contentMode: .fit)
 
             // Live Force Pressure Bar with Threshold Marker
             ForceGaugeBar(
                 currentPressure: engine.currentPressure,
                 threshold: settings.pressureThreshold,
                 maxScale: maxPressureScale,
-                isEnabled: settings.isEnabled && settings.lightClickEnabled,
+                isEnabled: settings.isEnabled,
                 isEngaged: engine.isClickEngaged
             )
         }

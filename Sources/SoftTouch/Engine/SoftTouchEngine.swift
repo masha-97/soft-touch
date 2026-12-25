@@ -43,6 +43,7 @@ final class SoftTouchEngine: ObservableObject {
     private var clickActive = false
     private var clickIsRightButton = false
     private var lastUIUpdateTime: CFTimeInterval = 0
+    private var systemClickMonitor: Any?
 
     init(settings: TrackpadSettings) {
         self.settings = settings
@@ -93,9 +94,11 @@ final class SoftTouchEngine: ObservableObject {
 
         isConnected = true
         applySystemSuppressionState()
+        installSystemClickMonitor()
     }
 
     func stop() {
+        removeSystemClickMonitor()
         restoreSystemDefaults()
 
         for dev in deviceRefs {
@@ -362,6 +365,32 @@ final class SoftTouchEngine: ObservableObject {
         guard clickActive else { return }
         clickActive = false
         synthesizeMouseEvent(down: false, rightButton: clickIsRightButton)
+    }
+
+    private func installSystemClickMonitor() {
+        removeSystemClickMonitor()
+        systemClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self else { return }
+            self.stateLock.lock()
+            let cfg = self.config
+            self.stateLock.unlock()
+
+            // When Light Click interception is OFF, supply custom gentle haptic for native macOS clicks
+            guard cfg.isEnabled && !cfg.lightClickEnabled else { return }
+            if !cfg.silentClick && cfg.hapticStrength > 0.01 {
+                self.fireHaptic(strength: cfg.hapticStrength)
+            }
+            if cfg.isPopoverVisible {
+                self.emitRipple(x: 0.5, y: 0.5, strength: cfg.silentClick ? 0.25 : max(0.25, cfg.hapticStrength), isSilent: cfg.silentClick)
+            }
+        }
+    }
+
+    private func removeSystemClickMonitor() {
+        if let monitor = systemClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            systemClickMonitor = nil
+        }
     }
 
     private func emitRipple(x: Double, y: Double, strength: Double, isSilent: Bool) {
