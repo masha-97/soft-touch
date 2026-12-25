@@ -20,6 +20,17 @@ struct PopoverView: View {
     let onQuit: () -> Void
 
     @State private var activeTab: PopoverTab = .trackpad
+    @Namespace private var tabNamespace
+
+    // Scale state lifted so the persistent 1:1 trackpad morphs seamlessly
+    @State private var smoothedGrams: Double = 0
+    @State private var tareOffset: Double = 0
+    @State private var peakGrams: Double = 0
+    @State private var scaleUnit: ScaleUnit = .grams
+
+    private var netGrams: Double {
+        max(0.0, smoothedGrams - tareOffset)
+    }
 
     private var requiresAccessibilityGate: Bool {
         settings.isEnabled && !settings.silentClick && !engine.hasAccessibilityPermission
@@ -47,9 +58,10 @@ struct PopoverView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Soft Touch")
                         .font(.system(size: 13.5, weight: .semibold))
-                    Text("Force Touch 触控力度调节")
+                    Text(activeTab == .scale ? "Force Touch 电子秤" : "Force Touch 触控力度调节")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
+                        .contentTransition(.opacity)
                 }
 
                 Spacer()
@@ -61,12 +73,13 @@ struct PopoverView: View {
                     .tint(.cyan)
             }
 
-            // Mode Switcher: Trackpad Force vs Digital Scale
-            HStack(spacing: 6) {
+            // Sliding Glass Capsule Mode Switcher (Apple matchedGeometryEffect spring)
+            HStack(spacing: 4) {
                 ForEach(PopoverTab.allCases, id: \.self) { tab in
                     let selected = activeTab == tab
                     Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
+                        guard activeTab != tab else { return }
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
                             activeTab = tab
                         }
                         engine.setScaleMode(tab == .scale)
@@ -78,15 +91,20 @@ struct PopoverView: View {
                                 .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(selected ? Color.cyan.opacity(0.16) : Color.primary.opacity(0.001))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(selected ? Color.cyan.opacity(0.45) : Color.clear, lineWidth: 0.9)
-                        )
+                        .padding(.vertical, 6.5)
+                        .background {
+                            if selected {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.cyan.opacity(0.16))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(Color.cyan.opacity(0.45), lineWidth: 0.9)
+                                    )
+                                    .matchedGeometryEffect(id: "activeTabPill", in: tabNamespace)
+                            } else {
+                                Color.primary.opacity(0.001)
+                            }
+                        }
                         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .foregroundStyle(selected ? Color.primary : Color.secondary)
                     }
@@ -99,14 +117,35 @@ struct PopoverView: View {
                     .fill(Color.primary.opacity(0.045))
             )
 
-            if activeTab == .scale {
-                ScaleModeView(engine: engine)
-            } else {
-                // 1:1 Interactive Hardware Trackpad Visualization
-                TrackpadHardwareView(engine: engine, settings: settings)
+            // Persistent 1:1 Interactive Hardware Trackpad (morphs seamlessly in place!)
+            TrackpadHardwareView(
+                engine: engine,
+                settings: settings,
+                isScaleMode: activeTab == .scale,
+                netGrams: netGrams,
+                tareOffset: tareOffset,
+                peakGrams: peakGrams,
+                unit: scaleUnit
+            )
 
-                if requiresAccessibilityGate {
-                    // Mandatory onboarding gate so new users never get a silent/broken trackpad before granting permission
+            // Smoothly transitioning bottom control section
+            Group {
+                if activeTab == .scale {
+                    ScaleControlsView(
+                        hasContact: engine.hasScaleContact,
+                        unit: $scaleUnit,
+                        onTare: {
+                            guard engine.hasScaleContact else { return }
+                            tareOffset = smoothedGrams
+                            peakGrams = 0
+                        },
+                        onReset: {
+                            tareOffset = 0
+                            peakGrams = 0
+                        }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .trailing)))
+                } else if requiresAccessibilityGate {
                     AccessibilityGateView(
                         onAuthorize: {
                             engine.requestAccessibilityPermission()
@@ -117,18 +156,21 @@ struct PopoverView: View {
                             }
                         }
                     )
+                    .transition(.opacity)
                 } else {
-                    // Quick Presets Strip
-                    PresetStripView(settings: settings) { preset in
-                        if preset != .standard {
-                            engine.triggerPreviewPulse()
+                    VStack(spacing: 13) {
+                        PresetStripView(settings: settings) { preset in
+                            if preset != .standard {
+                                engine.triggerPreviewPulse()
+                            }
                         }
-                    }
 
-                    // Fine-grained Sliders & Mode Toggles
-                    ControlsSectionView(settings: settings, engine: engine)
+                        ControlsSectionView(settings: settings, engine: engine)
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .leading)))
                 }
             }
+            .animation(.spring(response: 0.30, dampingFraction: 0.84), value: activeTab)
 
             // Footer
             HStack(spacing: 10) {
@@ -148,14 +190,17 @@ struct PopoverView: View {
 
                 Spacer()
 
-                Button {
-                    engine.triggerPreviewPulse()
-                } label: {
-                    Label("试触", systemImage: "dot.radiowaves.left.and.right")
-                        .font(.system(size: 11, weight: .medium))
+                if activeTab == .trackpad {
+                    Button {
+                        engine.triggerPreviewPulse()
+                    } label: {
+                        Label("试触", systemImage: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .transition(.opacity)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
 
                 Button {
                     onQuit()
@@ -172,6 +217,19 @@ struct PopoverView: View {
         .padding(16)
         .frame(width: 368)
         .fixedSize(horizontal: false, vertical: true)
+        .onChange(of: engine.rawGrams) { _, newValue in
+            guard activeTab == .scale else { return }
+            if !engine.hasScaleContact || newValue <= 0.01 {
+                smoothedGrams = 0
+                tareOffset = 0
+            } else {
+                smoothedGrams = smoothedGrams == 0 ? newValue : (smoothedGrams * 0.72 + newValue * 0.28)
+                let currentNet = max(0.0, smoothedGrams - tareOffset)
+                if currentNet > peakGrams {
+                    peakGrams = currentNet
+                }
+            }
+        }
     }
 }
 
