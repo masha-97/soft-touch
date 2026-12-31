@@ -108,6 +108,11 @@ Sources/SoftTouch/
 
 ---
 
+## Acknowledgements / 致谢
+
+Thanks to the [LINUX DO](https://linux.do) community.
+感谢 [LINUX DO](https://linux.do) 社区。
+
 ## License
 
 Released under the [MIT License](LICENSE).
